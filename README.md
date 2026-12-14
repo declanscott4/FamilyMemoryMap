@@ -24,6 +24,7 @@ Check the code for type errors with `npm.cmd run check`.
 - `src/lib/LoginForm.svelte`: the email login box
 - `src/lib/supabase.ts`: reads and saves memories in the database
 - `src/lib/photos.ts`: shrinks, uploads and shows photos
+- `src/lib/photoDetails.ts`: reads the date and place hidden in a photo
 - `src/lib/types.ts`: the shape of a memory
 - `src/env.ts`: the settings the app needs (values go in `.env`, see `.env.example`)
 - `supabase/`: SQL files to run in the Supabase SQL Editor, in number order

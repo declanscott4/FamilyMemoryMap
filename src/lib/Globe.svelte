@@ -24,6 +24,8 @@
 	let errorMessage = $state('');
 	let isZoomedIn = false;
 	let draftMarker: Marker | undefined;
+	// True when the pin was just moved by hand, so the map should stay where it is.
+	let movedByHand = false;
 
 	// MapLibre does its heavy work in a background thread (a "web worker").
 	// This tells it where Vite put that file.
@@ -41,7 +43,8 @@
 		isZoomedIn = true;
 		// The panel is on the right on big screens and at the bottom on phones.
 		const isPhone = window.matchMedia('(max-width: 700px)').matches;
-		const offset: [number, number] = isPhone ? [0, -container.clientHeight * 0.25] : [-200, 0];
+		const panelWidth = parseInt(getComputedStyle(container).getPropertyValue('--panel-width'));
+		const offset: [number, number] = isPhone ? [0, -container.clientHeight * 0.25] : [-panelWidth / 2, 0];
 		map.flyTo({ center: [lng, lat], zoom, offset, duration: 2500 });
 	}
 
@@ -72,6 +75,7 @@
 			// A tap in space snaps to the globe's edge. If the spot moved, the tap missed the globe.
 			if (newMap.project(event.lngLat).dist(event.point) > 5) return;
 			const { lat, lng } = event.lngLat.wrap();
+			movedByHand = true;
 			onplace({ lat, lng });
 		});
 
@@ -107,7 +111,7 @@
 	$effect(() => {
 		if (!map) return;
 
-		for (const element of container.querySelectorAll<HTMLElement>('.pin')) {
+		for (const element of container.querySelectorAll<HTMLElement>('.pin:not(.draft)')) {
 			element.classList.toggle('selected', element.dataset.pinId === selectedId);
 		}
 
@@ -131,8 +135,12 @@
 			draftMarker = undefined;
 			return;
 		}
+		// A place read from a photo is exact, so zoom in closer to check it.
+		const zoom = Math.max(map.getZoom(), movedByHand ? 5 : 10);
 		if (draftMarker) {
 			draftMarker.setLngLat(draft);
+			if (!movedByHand) flyBesidePanel(map, draft, zoom);
+			movedByHand = false;
 			return;
 		}
 
@@ -143,10 +151,12 @@
 			.addTo(map);
 		marker.on('dragend', () => {
 			const { lat, lng } = marker.getLngLat().wrap();
+			movedByHand = true;
 			onplace({ lat, lng });
 		});
 		draftMarker = marker;
-		flyBesidePanel(map, draft, Math.max(map.getZoom(), 5));
+		flyBesidePanel(map, draft, zoom);
+		movedByHand = false;
 	});
 </script>
 
@@ -220,5 +230,20 @@
 	.globe :global(.pin:focus-visible) {
 		outline: 3px solid #e79a1c;
 		border-radius: 8px;
+	}
+
+	/* Bigger pins on TVs. */
+	@media (min-width: 1600px) {
+		.globe :global(.pin) {
+			width: 66px;
+			height: 66px;
+		}
+
+		.globe :global(.pin::before) {
+			left: 15px;
+			bottom: 8px;
+			width: 36px;
+			height: 36px;
+		}
 	}
 </style>

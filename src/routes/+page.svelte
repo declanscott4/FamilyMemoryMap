@@ -4,6 +4,7 @@
 	import LoginForm from '#lib/LoginForm.svelte';
 	import MemoryForm from '#lib/MemoryForm.svelte';
 	import MemoryPanel from '#lib/MemoryPanel.svelte';
+	import { readPhotoDetails } from '#lib/photoDetails.ts';
 	import { removePhoto } from '#lib/photos.ts';
 	import { deletePin, getMember, getPins, supabase } from '#lib/supabase.ts';
 	import type { Location, Member, Pin } from '#lib/types.ts';
@@ -17,13 +18,30 @@
 	let message = $state('');
 	let selectedId = $state<string | null>(null);
 
+	// The chosen filters. Empty means "show everything".
+	let personFilter = $state('');
+	let yearFilter = $state('');
+
 	// Adding or editing: "placing" waits for a tap on the globe, then "form" shows the form.
 	let step = $state<'view' | 'placing' | 'form'>('view');
 	let editingPin = $state.raw<Pin | null>(null);
 	let draft = $state.raw<Location | null>(null);
+	let startPhoto = $state.raw<File | null>(null);
 
 	// $derived recalculates whenever the values it uses change.
-	const selectedPin = $derived(pins.find((pin) => pin.id === selectedId));
+	const people = $derived([...new Set(pins.map((pin) => pin.added_by_name))].sort());
+	const years = $derived([...new Set(pins.map(getYear))].sort().reverse());
+	const visiblePins = $derived(
+		pins.filter(
+			(pin) =>
+				(!personFilter || pin.added_by_name === personFilter) &&
+				(!yearFilter || getYear(pin) === yearFilter)
+		)
+	);
+	const selectedPin = $derived(visiblePins.find((pin) => pin.id === selectedId));
+
+	// Memories already opened, so "Random memory" doesn't repeat until all have been shown.
+	const seenIds = new Set<string>();
 
 	// Supabase calls this once when the page opens, then again on every login or logout.
 	onMount(() => {
@@ -44,6 +62,8 @@
 		member = null;
 		selectedId = null;
 		stopEditing();
+		clearFilters();
+		seenIds.clear();
 		message = '';
 		if (!currentEmail) return;
 
@@ -67,6 +87,30 @@
 		return () => (outdated = true);
 	});
 
+	function getYear(pin: Pin) {
+		return pin.date_visited.slice(0, 4);
+	}
+
+	function clearFilters() {
+		personFilter = '';
+		yearFilter = '';
+	}
+
+	function openPin(pin: Pin) {
+		seenIds.add(pin.id);
+		selectedId = pin.id;
+	}
+
+	function openRandomPin() {
+		let choices = visiblePins.filter((pin) => !seenIds.has(pin.id));
+		if (choices.length === 0) {
+			// Everything has been shown, so start again (but not with the one that's open now).
+			seenIds.clear();
+			choices = visiblePins.filter((pin) => pin.id !== selectedId);
+		}
+		if (choices.length > 0) openPin(choices[Math.floor(Math.random() * choices.length)]);
+	}
+
 	function startAdding() {
 		selectedId = null;
 		step = 'placing';
@@ -83,6 +127,17 @@
 		step = 'view';
 		editingPin = null;
 		draft = null;
+		startPhoto = null;
+	}
+
+	// "Start with a photo": if the photo says where it was taken, place the pin there.
+	async function startWithPhoto(event: Event & { currentTarget: HTMLInputElement }) {
+		const file = event.currentTarget.files?.[0];
+		if (!file) return;
+		const { location } = await readPhotoDetails(file);
+		if (step !== 'placing') return; // They cancelled or tapped the map in the meantime.
+		startPhoto = file;
+		if (location) placePin(location);
 	}
 
 	function placePin(location: Location) {
@@ -92,7 +147,8 @@
 
 	function showSavedPin(saved: Pin) {
 		pins = [...pins.filter((pin) => pin.id !== saved.id), saved];
-		selectedId = saved.id;
+		clearFilters(); // Otherwise a filter could hide the memory that was just saved.
+		openPin(saved);
 		stopEditing();
 	}
 
@@ -101,6 +157,7 @@
 		removePhoto(pin.photo_url);
 		pins = pins.filter((other) => other.id !== pin.id);
 		selectedId = null;
+		if (visiblePins.length === 0) clearFilters();
 	}
 </script>
 
@@ -112,9 +169,9 @@
 	<h1>Family Memory Map</h1>
 	<!-- The other pins are hidden while placing one, so they don't get in the way. -->
 	<Globe
-		pins={step === 'view' ? pins : []}
+		pins={step === 'view' ? visiblePins : []}
 		{selectedId}
-		onselect={(pin) => (selectedId = pin.id)}
+		onselect={openPin}
 		{draft}
 		placing={step !== 'view'}
 		onplace={placePin}
@@ -132,7 +189,15 @@
 
 	{#if step === 'placing'}
 		<div class="placing">
-			<span>Zoom in, then tap where it happened.</span>
+			{#if startPhoto}
+				<p role="status">This photo doesn’t say where it was taken. Zoom in, then tap the place on the map.</p>
+			{:else}
+				<label class="start-photo">
+					Start with a photo
+					<input type="file" accept="image/jpeg,image/png,image/webp" onchange={startWithPhoto} />
+				</label>
+				<p>Or zoom in and tap where it happened.</p>
+			{/if}
 			<button type="button" onclick={stopEditing}>Cancel</button>
 		</div>
 	{:else if step === 'form' && draft}
@@ -140,11 +205,34 @@
 			pin={editingPin}
 			location={draft}
 			{userId}
+			{startPhoto}
+			onmove={placePin}
 			onsaved={showSavedPin}
 			oncancel={stopEditing}
 		/>
-	{:else if member && !selectedPin}
-		<button type="button" class="add" onclick={startAdding}>+ Add a memory</button>
+	{:else if member}
+		{#if pins.length > 0 && !selectedPin}
+			<div class="filters">
+				<select aria-label="Show memories added by" bind:value={personFilter}>
+					<option value="">Everyone</option>
+					{#each people as person (person)}<option>{person}</option>{/each}
+				</select>
+				<select aria-label="Show memories from" bind:value={yearFilter}>
+					<option value="">Any year</option>
+					{#each years as year (year)}<option>{year}</option>{/each}
+				</select>
+			</div>
+			{#if visiblePins.length === 0}
+				<p class="message no-matches" role="status">No memories match. Try another person or year.</p>
+			{/if}
+		{/if}
+
+		<div class="toolbar" class:beside-panel={selectedPin}>
+			<button type="button" onclick={startAdding}>+ Add a memory</button>
+			{#if visiblePins.length > 1}
+				<button type="button" class="random" onclick={openRandomPin}>Random memory</button>
+			{/if}
+		</div>
 	{/if}
 
 	{#if message}
@@ -163,6 +251,19 @@
 </main>
 
 <style>
+	/* --panel-width is shared with MemoryPanel, MemoryForm and Globe. */
+	:global(:root) {
+		--panel-width: 400px;
+	}
+
+	/* TVs and other big screens: larger text and a wider panel, to read from across the room. */
+	@media (min-width: 1600px) {
+		:global(:root) {
+			--panel-width: 600px;
+			font-size: 24px;
+		}
+	}
+
 	:global(body) {
 		margin: 0;
 		font-family: system-ui, sans-serif;
@@ -189,7 +290,7 @@
 	}
 
 	h1 {
-		top: 10px;
+		top: 8px;
 		left: 52px;
 		font-family: Georgia, serif;
 		font-size: 1.4rem;
@@ -210,16 +311,85 @@
 
 	.placing {
 		display: flex;
+		flex-direction: column;
 		align-items: center;
-		gap: 14px;
+		gap: 8px;
+		max-width: min(340px, calc(100% - 120px));
+		padding: 14px;
+		text-align: center;
 	}
 
-	.add {
+	.placing p {
+		margin: 0;
+	}
+
+	.start-photo {
+		position: relative;
+		display: grid;
+		place-items: center;
+		min-height: 48px;
+		padding: 0 20px;
+		border-radius: 24px;
+		background: #fffaf1;
+		color: #33261f;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	/* Invisible, but covers the label, so it still works with a keyboard and screen readers. */
+	.start-photo input {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		opacity: 0;
+		cursor: pointer;
+	}
+
+	.start-photo:focus-within {
+		outline: 3px solid #e79a1c;
+		outline-offset: 2px;
+	}
+
+	.filters {
 		position: absolute;
 		z-index: 2;
-		bottom: 24px;
+		top: 60px;
+		left: 52px;
+		display: flex;
+		gap: 8px;
+	}
+
+	.filters select {
+		max-width: 10rem;
+		height: 44px;
+		padding: 0 10px;
+		border: 1px solid #8f9ab3;
+		border-radius: 8px;
+		background: #121a2e;
+		color: #fff;
+		font: inherit;
+	}
+
+	.no-matches {
+		top: 120px;
+	}
+
+	.toolbar {
+		position: absolute;
+		z-index: 2;
+		bottom: 48px;
 		left: 50%;
 		translate: -50%;
+		display: flex;
+		gap: 10px;
+	}
+
+	/* While a memory is open, use the middle of the space that's left next to the panel. */
+	.toolbar.beside-panel {
+		left: calc((100% - var(--panel-width)) / 2);
+	}
+
+	.toolbar button {
 		height: 52px;
 		padding: 0 24px;
 		border: 0;
@@ -231,6 +401,11 @@
 		white-space: nowrap;
 		box-shadow: 0 4px 16px rgb(0 0 0 / 40%);
 		cursor: pointer;
+	}
+
+	.toolbar button.random {
+		background: #fffaf1;
+		color: #33261f;
 	}
 
 	.account {
@@ -257,14 +432,26 @@
 		cursor: pointer;
 	}
 
+	/* No room for the buttons next to an open memory on smaller screens. */
+	@media (max-width: 1000px) {
+		.toolbar.beside-panel {
+			display: none;
+		}
+	}
+
 	/* On phones, sit above the map credits instead of on top of them. */
 	@media (max-width: 700px) {
 		.account {
 			bottom: 46px;
 		}
 
-		.add {
-			bottom: 104px;
+		.toolbar {
+			bottom: 96px;
+			gap: 8px;
+		}
+
+		.toolbar button {
+			padding: 0 14px;
 		}
 	}
 </style>
