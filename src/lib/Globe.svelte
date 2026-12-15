@@ -246,4 +246,11 @@
 			height: 36px;
 		}
 	}
+
+	/* Phones: pinch to zoom and twist to turn, so the + and − buttons aren't needed. */
+	@media (max-width: 700px) {
+		.globe :global(.maplibregl-ctrl-top-left) {
+			display: none;
+		}
+	}
 </style>

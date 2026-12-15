@@ -99,7 +99,7 @@
 			<div class="text" class:no-photo={photoCount === 0}>
 				<h2>{pin.title}</h2>
 				<p class="date">{formattedDate}</p>
-				<p class="story">{pin.story}</p>
+				{#if pin.story}<p class="story">{pin.story}</p>{/if}
 				<p class="author">Added by {pin.added_by_name}</p>
 
 				{#if canEdit && (deleteStep === 'none' || deleteStep === 'failed')}

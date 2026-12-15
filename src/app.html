@@ -4,6 +4,13 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
+		<!-- Lets people add the site to their home screen, where it opens full screen like an app. -->
+		<link rel="manifest" href="%sveltekit.assets%/manifest.webmanifest" />
+		<link rel="apple-touch-icon" href="%sveltekit.assets%/apple-touch-icon.png" />
+		<link rel="icon" type="image/png" href="%sveltekit.assets%/icon-192.png" />
+		<meta name="apple-mobile-web-app-title" content="Family Map" />
+		<meta name="mobile-web-app-capable" content="yes" />
+		<meta name="theme-color" content="#070b16" />
 		%sveltekit.head%
 	</head>
 	<body data-sveltekit-preload-data="hover">

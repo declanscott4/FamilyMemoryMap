@@ -448,10 +448,50 @@
 		}
 	}
 
+	/* Stops iPhones zooming in when a button is tapped twice quickly. Looks the same everywhere. */
+	:global(button, select, label) {
+		touch-action: manipulation;
+	}
+
 	/* On phones, sit above the map credits instead of on top of them. */
 	@media (max-width: 700px) {
 		.account {
 			bottom: 46px;
+		}
+
+		/* The zoom buttons are hidden on phones, so use the space they leave. */
+		h1 {
+			left: 50%;
+			translate: -50%;
+			white-space: nowrap;
+		}
+
+		.filters {
+			left: 50%;
+			translate: -50%;
+		}
+
+		.filters select {
+			max-width: none;
+			width: 9.5rem;
+		}
+
+		/* "Start with photos" sits at the bottom, in easy reach of a thumb, leaving the globe clear. */
+		.placing {
+			top: auto;
+			bottom: 96px;
+			width: calc(100% - 24px);
+			max-width: 420px;
+			padding: 18px 16px 12px;
+		}
+
+		.start-photo {
+			width: 100%;
+			box-sizing: border-box;
+			min-height: 52px;
+			border-radius: 26px;
+			background: #a83426;
+			color: #fff;
 		}
 
 		.toolbar {

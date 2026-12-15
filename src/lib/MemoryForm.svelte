@@ -132,6 +132,7 @@
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
+		if (busy) return; // Still getting photos ready, or already saving.
 		errorMessage = '';
 
 		const uploaded: string[] = [];
@@ -190,15 +191,19 @@
 		</ul>
 	{/if}
 	{#if photoCount < MAX_PHOTOS}
-		<!-- Listing these types makes iPhones convert their HEIC photos to JPEG. -->
-		<input
-			id="photos"
-			type="file"
-			multiple
-			accept="image/jpeg,image/png,image/webp"
-			disabled={busy}
-			onchange={choosePhotos}
-		/>
+		<!-- On phones the box looks like a button (see the styles); computers show the normal box. -->
+		<div class="add-photos" class:disabled={busy}>
+			<span aria-hidden="true">{photoCount > 0 ? '+ Add more photos' : '+ Add photos'}</span>
+			<!-- Listing these types makes iPhones convert their HEIC photos to JPEG. -->
+			<input
+				id="photos"
+				type="file"
+				multiple
+				accept="image/jpeg,image/png,image/webp"
+				disabled={busy}
+				onchange={choosePhotos}
+			/>
+		</div>
 	{/if}
 	{#if preparing}<p class="hint" role="status">{preparing}</p>{/if}
 	{#if photoMessage}<p class="hint" role="status">{photoMessage}</p>{/if}
@@ -211,8 +216,8 @@
 		</button>
 	{/if}
 
-	<label for="story">Story</label>
-	<textarea id="story" required rows="5" maxlength="5000" bind:value={story}></textarea>
+	<label for="story">Story (optional)</label>
+	<textarea id="story" rows="5" maxlength="5000" bind:value={story}></textarea>
 
 	<label for="date">Date</label>
 	<input id="date" type="date" required max={today} bind:value={date} />
@@ -364,7 +369,43 @@
 	}
 
 	/* Phones: a sheet along the bottom, leaving room to see and drag the pin above it. */
+	.add-photos span {
+		display: none;
+	}
+
 	@media (max-width: 700px) {
+		/* The real file box is invisible but covers the button, so tapping anywhere on it works. */
+		.add-photos {
+			position: relative;
+			display: grid;
+			place-items: center;
+			min-height: 48px;
+			border: 1px dashed #a83426;
+			border-radius: 8px;
+			color: #a83426;
+			font-weight: 600;
+		}
+
+		.add-photos span {
+			display: inline;
+		}
+
+		.add-photos input {
+			position: absolute;
+			inset: 0;
+			height: 100%;
+			opacity: 0;
+		}
+
+		.add-photos.disabled {
+			opacity: 0.6;
+		}
+
+		.add-photos:focus-within {
+			outline: 3px solid #e79a1c;
+			outline-offset: 2px;
+		}
+
 		.panel {
 			top: auto;
 			left: 0;
