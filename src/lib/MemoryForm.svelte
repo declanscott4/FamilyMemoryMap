@@ -1,7 +1,8 @@
 <script lang="ts">
-	import { onMount, untrack } from 'svelte';
-	import { getToday, readPhotoDetails } from './photoDetails.ts';
-	import { removePhoto, shrinkPhoto, uploadPhoto } from './photos.ts';
+	import { onDestroy, onMount, untrack } from 'svelte';
+	import { combinePhotoDetails, getToday, metresBetween, readPhotoDetails } from './photoDetails.ts';
+	import type { PhotoDetails } from './photoDetails.ts';
+	import { getPhotoLinks, removePhotos, shrinkPhoto, uploadPhoto } from './photos.ts';
 	import { savePin } from './supabase.ts';
 	import type { Location, Pin } from './types.ts';
 
@@ -10,14 +11,24 @@
 		pin: Pin | null;
 		location: Location;
 		userId: string;
-		/** A photo chosen before the form opened, if any. */
-		startPhoto: File | null;
+		/** Photos chosen before the form opened, if any. */
+		startPhotos: File[];
 		onmove: (location: Location) => void;
 		onsaved: (pin: Pin) => void;
 		oncancel: () => void;
 	};
 
-	let { pin, location, userId, startPhoto, onmove, onsaved, oncancel }: Props = $props();
+	/** A photo chosen in this form, shrunk and ready to upload. */
+	type NewPhoto = {
+		file: File;
+		preview: string;
+		details: PhotoDetails;
+	};
+
+	/** Matches the limit in supabase/08_multiple_photos.sql. */
+	const MAX_PHOTOS = 10;
+
+	let { pin, location, userId, startPhotos, onmove, onsaved, oncancel }: Props = $props();
 
 	// Copy the starting values once. `untrack` tells Svelte we don't want later changes.
 	const original = untrack(() => pin);
@@ -25,92 +36,130 @@
 	let story = $state(original?.story ?? '');
 	let date = $state(original?.date_visited ?? '');
 
-	let photo = $state.raw<File | null>(null);
-	let preview = $state('');
-	let photoLocation = $state.raw<Location | null>(null);
-	let dateFromPhoto = $state('');
-	let shrinking = $state(false);
-	let saving = $state(false);
+	// Photos already saved with this memory (when editing), and links to show them.
+	let keptPaths = $state.raw<string[]>(original?.photo_urls ?? []);
+	let linksByPath = $state.raw<Record<string, string>>({});
+	let newPhotos = $state.raw<NewPhoto[]>([]);
+
+	let dateFromPhotos = $state('');
+	let preparing = $state(''); // Progress text while photos are being read and shrunk
+	let saving = $state('');
+	let photoMessage = $state('');
 	let errorMessage = $state('');
 
 	const today = getToday();
+	const photoCount = $derived(keptPaths.length + newPhotos.length);
+	const busy = $derived(preparing !== '' || saving !== '');
 
-	// Offer to move the pin if the photo was taken somewhere else (more than about 100 m away).
-	const canMoveToPhoto = $derived(
-		photoLocation !== null &&
-			(Math.abs(photoLocation.lat - location.lat) > 0.001 ||
-				Math.abs(photoLocation.lng - location.lng) > 0.001)
+	// The place and date that the new photos agree on. Saved photos no longer have this hidden data.
+	const combined = $derived(combinePhotoDetails(newPhotos.map((photo) => photo.details)));
+	// Offer to move the pin if the photos were taken somewhere else (more than about 100 m away).
+	const canMoveToPhotos = $derived(
+		combined.location !== null && metresBetween(combined.location, location) > 100
 	);
 
 	onMount(() => {
-		if (startPhoto) usePhoto(startPhoto);
-	});
-
-	async function choosePhoto(event: Event & { currentTarget: HTMLInputElement }) {
-		const input = event.currentTarget;
-		const file = input.files?.[0];
-		if (!file) return;
-		await usePhoto(file);
-		if (!photo) input.value = ''; // It failed, so let them choose again.
-	}
-
-	async function usePhoto(file: File) {
-		errorMessage = '';
-		photoLocation = null;
-		shrinking = true;
-		try {
-			// Read the date and place first, because shrinking removes them.
-			const details = await readPhotoDetails(file);
-			photoLocation = details.location;
-			// Fill in the date, but never replace one the person typed.
-			if (details.date && (!date || date === dateFromPhoto)) {
-				date = details.date;
-				dateFromPhoto = details.date;
-			}
-
-			photo = await shrinkPhoto(file);
-			preview = URL.createObjectURL(photo);
-		} catch (error) {
-			console.error(error);
-			photo = null;
-			photoLocation = null;
-			preview = '';
-			errorMessage = 'That photo couldn’t be opened. Please try a JPEG or PNG.';
+		if (startPhotos.length > 0) addPhotos(startPhotos);
+		if (keptPaths.length > 0) {
+			getPhotoLinks(keptPaths).then(
+				(links) => (linksByPath = Object.fromEntries(keptPaths.map((path, i) => [path, links[i]]))),
+				(error) => console.error(error)
+			);
 		}
-		shrinking = false;
+	});
+
+	// Free the preview pictures' memory when the form closes.
+	onDestroy(() => newPhotos.forEach((photo) => URL.revokeObjectURL(photo.preview)));
+
+	async function choosePhotos(event: Event & { currentTarget: HTMLInputElement }) {
+		const input = event.currentTarget;
+		const files = [...(input.files ?? [])];
+		input.value = ''; // Lets the same photos be chosen again later.
+		if (files.length > 0) await addPhotos(files);
 	}
 
-	// Free the old preview picture's memory when it changes or the form closes.
-	$effect(() => {
-		const oldPreview = preview;
-		return () => URL.revokeObjectURL(oldPreview);
-	});
+	async function addPhotos(files: File[]) {
+		errorMessage = '';
+		photoMessage = '';
+		const room = MAX_PHOTOS - photoCount;
+		if (files.length > room) {
+			photoMessage = `A memory can have up to ${MAX_PHOTOS} photos, so only the first ${Math.max(room, 0)} were used.`;
+			files = files.slice(0, Math.max(room, 0));
+		}
+
+		let failed = 0;
+		for (const [index, file] of files.entries()) {
+			preparing = files.length > 1 ? `Getting photos ready (${index + 1} of ${files.length})…` : 'Getting the photo ready…';
+			try {
+				// Read the date and place first, because shrinking removes them.
+				const details = await readPhotoDetails(file);
+				const shrunk = await shrinkPhoto(file);
+				newPhotos = [...newPhotos, { file: shrunk, preview: URL.createObjectURL(shrunk), details }];
+			} catch (error) {
+				console.error(error);
+				failed++;
+			}
+		}
+		preparing = '';
+
+		if (failed > 0) {
+			errorMessage = failed === 1
+				? 'One photo couldn’t be opened. Please try a JPEG or PNG.'
+				: `${failed} photos couldn’t be opened. Please try JPEGs or PNGs.`;
+		}
+		updateDateFromPhotos();
+	}
+
+	function removeNewPhoto(photo: NewPhoto) {
+		URL.revokeObjectURL(photo.preview);
+		newPhotos = newPhotos.filter((other) => other !== photo);
+		photoMessage = '';
+		updateDateFromPhotos();
+	}
+
+	function removeKeptPhoto(path: string) {
+		keptPaths = keptPaths.filter((other) => other !== path);
+		photoMessage = '';
+	}
+
+	/** Fills in the earliest date from the photos, but never replaces a date the person typed. */
+	function updateDateFromPhotos() {
+		const typedByPerson = date !== '' && date !== dateFromPhotos;
+		if (typedByPerson) return;
+		date = combined.date ?? '';
+		dateFromPhotos = combined.date ?? '';
+	}
 
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
-		saving = true;
 		errorMessage = '';
 
-		let newPhotoPath: string | null = null;
+		const uploaded: string[] = [];
 		try {
-			if (photo) newPhotoPath = await uploadPhoto(photo, userId);
-			const oldPhotoPath = original?.photo_url ?? null;
+			for (const [index, photo] of newPhotos.entries()) {
+				saving = newPhotos.length > 1 ? `Uploading photo ${index + 1} of ${newPhotos.length}…` : 'Uploading photo…';
+				uploaded.push(await uploadPhoto(photo.file, userId));
+			}
+			saving = 'Saving…';
 
+			const photoUrls = [...keptPaths, ...uploaded];
 			const saved = await savePin(original?.id ?? null, {
 				title: title.trim(),
 				story: story.trim(),
 				date_visited: date,
 				lat: location.lat,
 				lng: location.lng,
-				photo_url: newPhotoPath ?? oldPhotoPath
+				photo_urls: photoUrls,
+				photo_url: photoUrls[0] ?? null
 			});
 
-			if (newPhotoPath) removePhoto(oldPhotoPath);
+			// Tidy up the saved photos that were removed in this form.
+			removePhotos((original?.photo_urls ?? []).filter((path) => !keptPaths.includes(path)));
 			onsaved(saved);
 		} catch (error) {
 			console.error(error);
-			removePhoto(newPhotoPath);
-			saving = false;
+			removePhotos(uploaded);
+			saving = '';
 			errorMessage = 'The memory couldn’t be saved. Check your connection and try again.';
 		}
 	}
@@ -123,24 +172,43 @@
 	<label for="title">Title</label>
 	<input id="title" required maxlength="120" pattern=".*\S.*" bind:value={title} />
 
-	<label for="photo">{photo || original?.photo_url ? 'Change photo (optional)' : 'Photo (optional)'}</label>
-	<!-- Listing these types makes iPhones convert their HEIC photos to JPEG. -->
-	<input
-		id="photo"
-		type="file"
-		accept="image/jpeg,image/png,image/webp"
-		disabled={shrinking || saving}
-		onchange={choosePhoto}
-	/>
-	{#if shrinking}
-		<p class="hint" role="status">Getting the photo ready…</p>
-	{:else if preview}
-		<img src={preview} alt="The one you chose" />
-		{#if photoLocation && canMoveToPhoto}
-			<button type="button" class="move" onclick={() => photoLocation && onmove(photoLocation)}>
-				Move the pin to where this photo was taken
-			</button>
-		{/if}
+	<label for="photos">Photos (optional, up to {MAX_PHOTOS})</label>
+	{#if photoCount > 0}
+		<ul class="thumbnails">
+			{#each keptPaths as path, i (path)}
+				<li>
+					{#if linksByPath[path]}<img src={linksByPath[path]} alt="Saved photo {i + 1}" />{/if}
+					<button type="button" class="remove" aria-label="Remove saved photo {i + 1}" disabled={busy} onclick={() => removeKeptPhoto(path)}>✕</button>
+				</li>
+			{/each}
+			{#each newPhotos as photo, i (photo.preview)}
+				<li>
+					<img src={photo.preview} alt="New photo {i + 1}" />
+					<button type="button" class="remove" aria-label="Remove new photo {i + 1}" disabled={busy} onclick={() => removeNewPhoto(photo)}>✕</button>
+				</li>
+			{/each}
+		</ul>
+	{/if}
+	{#if photoCount < MAX_PHOTOS}
+		<!-- Listing these types makes iPhones convert their HEIC photos to JPEG. -->
+		<input
+			id="photos"
+			type="file"
+			multiple
+			accept="image/jpeg,image/png,image/webp"
+			disabled={busy}
+			onchange={choosePhotos}
+		/>
+	{/if}
+	{#if preparing}<p class="hint" role="status">{preparing}</p>{/if}
+	{#if photoMessage}<p class="hint" role="status">{photoMessage}</p>{/if}
+
+	{#if !preparing && combined.placesDiffer}
+		<p class="hint">These photos were taken in different places, so the pin wasn’t moved. Put it where this memory belongs.</p>
+	{:else if !preparing && combined.location && canMoveToPhotos}
+		<button type="button" class="move" onclick={() => combined.location && onmove(combined.location)}>
+			Move the pin to where {newPhotos.length > 1 ? 'these photos were' : 'this photo was'} taken
+		</button>
 	{/if}
 
 	<label for="story">Story</label>
@@ -148,15 +216,15 @@
 
 	<label for="date">Date</label>
 	<input id="date" type="date" required max={today} bind:value={date} />
-	{#if dateFromPhoto && date === dateFromPhoto}
-		<p class="hint">Filled in from your photo. Change it if it’s wrong.</p>
+	{#if dateFromPhotos && date === dateFromPhotos}
+		<p class="hint">Filled in from your {newPhotos.length > 1 ? 'photos (the earliest day)' : 'photo'}. Change it if it’s wrong.</p>
 	{/if}
 
 	{#if errorMessage}<p class="error" role="alert">{errorMessage}</p>{/if}
 
 	<div class="buttons">
-		<button type="button" class="cancel" disabled={saving} onclick={oncancel}>Cancel</button>
-		<button type="submit" disabled={saving || shrinking}>{saving ? 'Saving…' : 'Save memory'}</button>
+		<button type="button" class="cancel" disabled={saving !== ''} onclick={oncancel}>Cancel</button>
+		<button type="submit" disabled={busy}>{saving || 'Save memory'}</button>
 	</div>
 </form>
 
@@ -214,13 +282,41 @@
 		line-height: 1.5;
 	}
 
-	img {
+	.thumbnails {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 8px;
+		margin: 0 0 10px;
+		padding: 0;
+		list-style: none;
+	}
+
+	.thumbnails li {
+		position: relative;
+		aspect-ratio: 1;
+		border-radius: 8px;
+		background: #eadfce;
+		overflow: hidden;
+	}
+
+	.thumbnails img {
 		display: block;
 		width: 100%;
-		max-height: 220px;
-		margin-top: 10px;
-		border-radius: 8px;
+		height: 100%;
 		object-fit: cover;
+	}
+
+	button.remove {
+		position: absolute;
+		top: 4px;
+		right: 4px;
+		width: 36px;
+		height: 36px;
+		padding: 0;
+		border: 0;
+		border-radius: 50%;
+		background: rgb(51 38 31 / 85%);
+		font-size: 0.9rem;
 	}
 
 	.buttons {

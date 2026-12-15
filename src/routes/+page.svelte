@@ -4,8 +4,8 @@
 	import LoginForm from '#lib/LoginForm.svelte';
 	import MemoryForm from '#lib/MemoryForm.svelte';
 	import MemoryPanel from '#lib/MemoryPanel.svelte';
-	import { readPhotoDetails } from '#lib/photoDetails.ts';
-	import { removePhoto } from '#lib/photos.ts';
+	import { combinePhotoDetails, readPhotoDetails } from '#lib/photoDetails.ts';
+	import { removePhotos } from '#lib/photos.ts';
 	import { deletePin, getMember, getPins, supabase } from '#lib/supabase.ts';
 	import type { Location, Member, Pin } from '#lib/types.ts';
 
@@ -26,7 +26,9 @@
 	let step = $state<'view' | 'placing' | 'form'>('view');
 	let editingPin = $state.raw<Pin | null>(null);
 	let draft = $state.raw<Location | null>(null);
-	let startPhoto = $state.raw<File | null>(null);
+	let startPhotos = $state.raw<File[]>([]);
+	// Why the photos chosen with "Start with photos" couldn't place the pin.
+	let placingNote = $state<'' | 'no-location' | 'places-differ'>('');
 
 	// $derived recalculates whenever the values it uses change.
 	const people = $derived([...new Set(pins.map((pin) => pin.added_by_name))].sort());
@@ -127,17 +129,19 @@
 		step = 'view';
 		editingPin = null;
 		draft = null;
-		startPhoto = null;
+		startPhotos = [];
+		placingNote = '';
 	}
 
-	// "Start with a photo": if the photo says where it was taken, place the pin there.
-	async function startWithPhoto(event: Event & { currentTarget: HTMLInputElement }) {
-		const file = event.currentTarget.files?.[0];
-		if (!file) return;
-		const { location } = await readPhotoDetails(file);
+	// "Start with photos": if all the photos say they were taken in one place, put the pin there.
+	async function startWithPhotos(event: Event & { currentTarget: HTMLInputElement }) {
+		const files = [...(event.currentTarget.files ?? [])];
+		if (files.length === 0) return;
+		const { location, placesDiffer } = combinePhotoDetails(await Promise.all(files.map(readPhotoDetails)));
 		if (step !== 'placing') return; // They cancelled or tapped the map in the meantime.
-		startPhoto = file;
+		startPhotos = files;
 		if (location) placePin(location);
+		else placingNote = placesDiffer ? 'places-differ' : 'no-location';
 	}
 
 	function placePin(location: Location) {
@@ -154,7 +158,7 @@
 
 	async function deleteMemory(pin: Pin) {
 		await deletePin(pin.id);
-		removePhoto(pin.photo_url);
+		removePhotos(pin.photo_urls);
 		pins = pins.filter((other) => other.id !== pin.id);
 		selectedId = null;
 		if (visiblePins.length === 0) clearFilters();
@@ -189,12 +193,17 @@
 
 	{#if step === 'placing'}
 		<div class="placing">
-			{#if startPhoto}
-				<p role="status">This photo doesn’t say where it was taken. Zoom in, then tap the place on the map.</p>
+			{#if placingNote === 'places-differ'}
+				<p role="status">These photos were taken in different places. Zoom in, then tap where this memory belongs.</p>
+			{:else if placingNote === 'no-location'}
+				<p role="status">
+					{startPhotos.length > 1 ? 'These photos don’t' : 'This photo doesn’t'} say where {startPhotos.length > 1 ? 'they were' : 'it was'} taken.
+					Zoom in, then tap the place on the map.
+				</p>
 			{:else}
 				<label class="start-photo">
-					Start with a photo
-					<input type="file" accept="image/jpeg,image/png,image/webp" onchange={startWithPhoto} />
+					Start with photos
+					<input type="file" multiple accept="image/jpeg,image/png,image/webp" onchange={startWithPhotos} />
 				</label>
 				<p>Or zoom in and tap where it happened.</p>
 			{/if}
@@ -205,7 +214,7 @@
 			pin={editingPin}
 			location={draft}
 			{userId}
-			{startPhoto}
+			{startPhotos}
 			onmove={placePin}
 			onsaved={showSavedPin}
 			oncancel={stopEditing}

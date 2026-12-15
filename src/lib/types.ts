@@ -7,7 +7,9 @@ export type Pin = {
 	lng: number;
 	/** A plain date such as "2019-07-14". */
 	date_visited: string;
-	/** Where the photo is in the private "photos" bucket. Use getPhotoLink() to show it. */
+	/** Where the photos are in the private "photos" bucket. Use getPhotoLinks() to show them. */
+	photo_urls: string[];
+	/** Older single-photo column, kept equal to the first photo so an older version of the site still works. */
 	photo_url: string | null;
 	/** The account that added it. Null if that account was deleted. */
 	added_by: string | null;

@@ -25,17 +25,25 @@ export async function uploadPhoto(photo: File, userId: string): Promise<string> 
 	return path;
 }
 
-/** The bucket is private, so ask Supabase for a temporary link that works for one hour. */
-export async function getPhotoLink(path: string): Promise<string> {
-	if (path === SAMPLE_PHOTO) return path;
-	const { data, error } = await bucket.createSignedUrl(path, 60 * 60);
-	if (error) throw error;
-	return data.signedUrl;
+/**
+ * The bucket is private, so ask Supabase for temporary links that work for one hour.
+ * Returns one link per path, in the same order. A photo that can't be found gets an empty link.
+ */
+export async function getPhotoLinks(paths: string[]): Promise<string[]> {
+	const stored = paths.filter((path) => path !== SAMPLE_PHOTO);
+	const links = new Map<string, string>();
+	if (stored.length > 0) {
+		const { data, error } = await bucket.createSignedUrls(stored, 60 * 60);
+		if (error) throw error;
+		for (const item of data) if (item.path && item.signedUrl) links.set(item.path, item.signedUrl);
+	}
+	return paths.map((path) => (path === SAMPLE_PHOTO ? path : (links.get(path) ?? '')));
 }
 
-/** Tidies up a photo that is no longer used. If it fails, the memory itself is still fine. */
-export async function removePhoto(path: string | null) {
-	if (!path || path === SAMPLE_PHOTO) return;
-	const { error } = await bucket.remove([path]);
-	if (error) console.error('Could not remove an unused photo', error);
+/** Tidies up photos that are no longer used. If it fails, the memory itself is still fine. */
+export async function removePhotos(paths: string[]) {
+	const stored = paths.filter((path) => path !== SAMPLE_PHOTO);
+	if (stored.length === 0) return;
+	const { error } = await bucket.remove(stored);
+	if (error) console.error('Could not remove unused photos', error);
 }

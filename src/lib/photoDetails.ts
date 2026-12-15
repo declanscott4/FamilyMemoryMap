@@ -53,3 +53,41 @@ async function readDate(file: File): Promise<string | null> {
 		return null;
 	}
 }
+
+/** Photos taken further apart than this count as different places. */
+const SAME_PLACE_METRES = 1000;
+
+export type CombinedDetails = {
+	/** Where all the photos were taken, or null if none say, or if they disagree. */
+	location: Location | null;
+	/** True if the photos say they were taken in different places. */
+	placesDiffer: boolean;
+	/** The earliest day any of the photos was taken, such as the first day of a trip. */
+	date: string | null;
+};
+
+/** Works out one place and date for a memory with several photos. */
+export function combinePhotoDetails(photos: PhotoDetails[]): CombinedDetails {
+	const locations = photos.flatMap((photo) => (photo.location ? [photo.location] : []));
+	const dates = photos.flatMap((photo) => (photo.date ? [photo.date] : [])).sort();
+
+	const placesDiffer = locations.some((a) =>
+		locations.some((b) => metresBetween(a, b) > SAME_PLACE_METRES)
+	);
+	return {
+		location: placesDiffer ? null : (locations[0] ?? null),
+		placesDiffer,
+		date: dates[0] ?? null
+	};
+}
+
+/** The distance between two places along the Earth's surface (the "haversine" formula). */
+export function metresBetween(a: Location, b: Location): number {
+	const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+	const dLat = toRadians(b.lat - a.lat);
+	const dLng = toRadians(b.lng - a.lng);
+	const h =
+		Math.sin(dLat / 2) ** 2 +
+		Math.cos(toRadians(a.lat)) * Math.cos(toRadians(b.lat)) * Math.sin(dLng / 2) ** 2;
+	return 2 * 6_371_000 * Math.asin(Math.sqrt(h));
+}

@@ -9,7 +9,7 @@ export const loginLinkFailed = new URLSearchParams(location.hash.slice(1)).has('
 // The client also notices when you arrive from a login link, and remembers you on this device.
 export const supabase = createClient(PUBLIC_SUPABASE_URL, PUBLIC_SUPABASE_PUBLISHABLE_KEY);
 
-const PIN_COLUMNS = 'id, title, story, lat, lng, date_visited, photo_url, added_by, added_by_name';
+const PIN_COLUMNS = 'id, title, story, lat, lng, date_visited, photo_urls, photo_url, added_by, added_by_name';
 
 /** Returns the person's entry on the family list, or null if they aren't on it. */
 export async function getMember(email: string): Promise<Member | null> {

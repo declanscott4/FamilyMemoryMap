@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { getPhotoLink } from './photos.ts';
+	import { getPhotoLinks } from './photos.ts';
 	import type { Pin } from './types.ts';
 
 	type Props = {
@@ -13,8 +13,11 @@
 
 	let { pin, canEdit, onclose, onedit, ondelete }: Props = $props();
 
-	let photoLink = $state('');
-	let photoFailed = $state(false);
+	// One link per photo. An empty link means it's still loading, or couldn't be found.
+	let links = $state.raw<string[]>([]);
+	let linksFailed = $state(false);
+	// Which photo is shown full size, or null for none.
+	let viewing = $state<number | null>(null);
 	let deleteStep = $state<'none' | 'asking' | 'deleting' | 'failed'>('none');
 
 	// Dates have no time zone, so format them as UTC. Otherwise some people would see the day before.
@@ -25,26 +28,42 @@
 		})
 	);
 
-	// Get a fresh photo link each time a memory is opened.
+	const photoCount = $derived(pin.photo_urls.length);
+
+	// Get fresh photo links each time a memory is opened.
 	$effect(() => {
-		const path = pin.photo_url;
+		const paths = pin.photo_urls;
 		let outdated = false;
-		photoLink = '';
-		photoFailed = false;
+		links = [];
+		linksFailed = false;
+		viewing = null;
 		deleteStep = 'none';
-		if (path) {
-			getPhotoLink(path).then(
-				(link) => {
-					if (!outdated) photoLink = link;
+		if (paths.length > 0) {
+			getPhotoLinks(paths).then(
+				(loaded) => {
+					if (!outdated) links = loaded;
 				},
 				(error) => {
 					console.error(error);
-					if (!outdated) photoFailed = true;
+					if (!outdated) linksFailed = true;
 				}
 			);
 		}
 		return () => (outdated = true);
 	});
+
+	/** Shows the next (+1) or previous (-1) photo full size, wrapping around at the ends. */
+	function step(by: number) {
+		if (viewing !== null) viewing = (viewing + by + photoCount) % photoCount;
+	}
+
+	function onkeydown(event: KeyboardEvent) {
+		if (viewing === null) {
+			if (event.key === 'Escape') onclose();
+		} else if (event.key === 'Escape') viewing = null;
+		else if (event.key === 'ArrowRight') step(1);
+		else if (event.key === 'ArrowLeft') step(-1);
+	}
 
 	async function confirmDelete() {
 		deleteStep = 'deleting';
@@ -57,7 +76,7 @@
 	}
 </script>
 
-<svelte:window onkeydown={(event) => event.key === 'Escape' && onclose()} />
+<svelte:window {onkeydown} />
 
 <aside class="panel" aria-label="Memory">
 	<button class="close" type="button" aria-label="Close memory" onclick={onclose}>✕</button>
@@ -65,14 +84,19 @@
 	<!-- #key rebuilds this part for each pin, so the scroll position and photo reset. -->
 	{#key pin.id}
 		<div class="scroll">
-			{#if photoLink && !photoFailed}
-				<img src={photoLink} alt={pin.title} onerror={() => (photoFailed = true)} />
-			{:else if pin.photo_url}
-				<div class="photo-space" role="status">
-					{photoFailed ? 'The photo couldn’t be loaded.' : 'Loading photo…'}
+			{#if linksFailed}
+				<div class="photo-space" role="status">The photos couldn’t be loaded.</div>
+			{:else if photoCount > 0}
+				<!-- A collage: two photos per row, with the first one across the top if the count is odd. -->
+				<div class="collage" class:single={photoCount === 1} class:odd={photoCount % 2 === 1}>
+					{#each pin.photo_urls as path, i (path)}
+						<button type="button" class="tile" aria-label="Show photo {i + 1} of {photoCount} full size" onclick={() => (viewing = i)}>
+							{#if links[i]}<img src={links[i]} alt="" />{/if}
+						</button>
+					{/each}
 				</div>
 			{/if}
-			<div class="text" class:no-photo={!pin.photo_url}>
+			<div class="text" class:no-photo={photoCount === 0}>
 				<h2>{pin.title}</h2>
 				<p class="date">{formattedDate}</p>
 				<p class="story">{pin.story}</p>
@@ -87,7 +111,7 @@
 						<button type="button" onclick={() => (deleteStep = 'asking')}>Delete</button>
 					</div>
 				{:else if canEdit}
-					<p class="error">Delete this memory and its photo for good?</p>
+					<p class="error">Delete this memory and its {photoCount === 1 ? 'photo' : 'photos'} for good?</p>
 					<div class="actions">
 						<button type="button" disabled={deleteStep === 'deleting'} onclick={confirmDelete}>
 							{deleteStep === 'deleting' ? 'Deleting…' : 'Yes, delete it'}
@@ -100,6 +124,18 @@
 			</div>
 		</div>
 	{/key}
+
+	{#if viewing !== null}
+		<div class="viewer" role="dialog" aria-modal="true" aria-label="Photo {viewing + 1} of {photoCount}">
+			{#if links[viewing]}<img src={links[viewing]} alt="{pin.title}, photo {viewing + 1} of {photoCount}" />{/if}
+			<button type="button" class="viewer-close" aria-label="Close photo" onclick={() => (viewing = null)}>✕</button>
+			{#if photoCount > 1}
+				<button type="button" class="viewer-step previous" aria-label="Previous photo" onclick={() => step(-1)}>‹</button>
+				<button type="button" class="viewer-step next" aria-label="Next photo" onclick={() => step(1)}>›</button>
+				<p class="viewer-count">{viewing + 1} / {photoCount}</p>
+			{/if}
+		</div>
+	{/if}
 </aside>
 
 <style>
@@ -126,11 +162,101 @@
 		pointer-events: auto;
 	}
 
-	img {
+	.collage {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 3px;
+	}
+
+	.tile {
+		aspect-ratio: 4 / 3;
+		padding: 0;
+		border: 0;
+		background: #eadfce;
+		cursor: zoom-in;
+		overflow: hidden;
+	}
+
+	/* An odd number of photos: the first one goes across the whole top row. */
+	.collage.odd .tile:first-child {
+		grid-column: 1 / -1;
+	}
+
+	.collage.single .tile {
+		aspect-ratio: auto;
+		max-height: 55vh;
+	}
+
+	.tile img {
 		display: block;
 		width: 100%;
-		max-height: 55vh;
+		height: 100%;
 		object-fit: cover;
+	}
+
+	.tile:focus-visible {
+		outline: 3px solid #e79a1c;
+		outline-offset: -3px;
+	}
+
+	/* The full-size photo viewer covers the whole screen. */
+	.viewer {
+		position: fixed;
+		z-index: 10;
+		inset: 0;
+		display: grid;
+		place-items: center;
+		background: rgb(7 11 22 / 94%);
+		pointer-events: auto;
+	}
+
+	.viewer img {
+		max-width: calc(100% - 24px);
+		max-height: calc(100% - 100px);
+		object-fit: contain;
+	}
+
+	.viewer button {
+		position: absolute;
+		width: 52px;
+		height: 52px;
+		border: 0;
+		border-radius: 50%;
+		background: rgb(255 250 241 / 90%);
+		color: #33261f;
+		font-size: 1.6rem;
+		line-height: 1;
+		cursor: pointer;
+	}
+
+	.viewer-close {
+		top: 14px;
+		right: 14px;
+	}
+
+	.viewer-step {
+		top: 50%;
+		translate: 0 -50%;
+	}
+
+	.previous {
+		left: 14px;
+	}
+
+	.next {
+		right: 14px;
+	}
+
+	.viewer-count {
+		position: absolute;
+		bottom: 14px;
+		margin: 0;
+		color: #fff;
+	}
+
+	.viewer button:focus-visible {
+		outline: 3px solid #e79a1c;
+		outline-offset: 2px;
 	}
 
 	.text {
@@ -234,7 +360,7 @@
 			padding-bottom: env(safe-area-inset-bottom);
 		}
 
-		img {
+		.collage.single .tile {
 			max-height: 30dvh;
 		}
 	}
