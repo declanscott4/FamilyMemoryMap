@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { getPhotoLinks } from './photos.ts';
 	import type { Pin } from './types.ts';
 
@@ -18,6 +19,11 @@
 	let linksFailed = $state(false);
 	// Which photo is shown full size, or null for none.
 	let viewing = $state<number | null>(null);
+	// On phones, the viewer's arrows fade away after a moment so the whole photo can be seen.
+	let arrowsShown = $state(true);
+	let hideArrowsTimer: ReturnType<typeof setTimeout> | undefined;
+	// Where a finger first touched the photo viewer, to tell a swipe from a tap.
+	let touchStart: { x: number; y: number } | null = null;
 	let deleteStep = $state<'none' | 'asking' | 'deleting' | 'failed'>('none');
 
 	// Dates have no time zone, so format them as UTC. Otherwise some people would see the day before.
@@ -57,6 +63,41 @@
 		if (viewing !== null) viewing = (viewing + by + photoCount) % photoCount;
 	}
 
+	function openViewer(index: number) {
+		viewing = index;
+		showArrows();
+	}
+
+	/** Shows the arrows, then hides them again after 2 seconds. Only phones hide them (see the styles). */
+	function showArrows() {
+		arrowsShown = true;
+		clearTimeout(hideArrowsTimer);
+		hideArrowsTimer = setTimeout(() => (arrowsShown = false), 2000);
+	}
+
+	onDestroy(() => clearTimeout(hideArrowsTimer));
+
+	function ontouchstart(event: TouchEvent) {
+		const touch = event.touches[0];
+		// Two fingers means zooming, not swiping.
+		touchStart = event.touches.length === 1 ? { x: touch.clientX, y: touch.clientY } : null;
+	}
+
+	function ontouchend(event: TouchEvent) {
+		if (!touchStart) return;
+		const touch = event.changedTouches[0];
+		const dx = touch.clientX - touchStart.x;
+		const dy = touch.clientY - touchStart.y;
+		touchStart = null;
+		// A mostly sideways move of 50 pixels or more is a swipe: left for the next photo, right for the one before.
+		if (photoCount > 1 && Math.abs(dx) >= 50 && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
+	}
+
+	/** A tap or click on the photo (not on a button) brings the arrows back. */
+	function onViewerClick(event: MouseEvent) {
+		if (!(event.target instanceof Element && event.target.closest('button'))) showArrows();
+	}
+
 	function onkeydown(event: KeyboardEvent) {
 		if (viewing === null) {
 			if (event.key === 'Escape') onclose();
@@ -90,7 +131,7 @@
 				<!-- A collage: two photos per row, with the first one across the top if the count is odd. -->
 				<div class="collage" class:single={photoCount === 1} class:odd={photoCount % 2 === 1}>
 					{#each pin.photo_urls as path, i (path)}
-						<button type="button" class="tile" aria-label="Show photo {i + 1} of {photoCount} full size" onclick={() => (viewing = i)}>
+						<button type="button" class="tile" aria-label="Show photo {i + 1} of {photoCount} full size" onclick={() => openViewer(i)}>
 							{#if links[i]}<img src={links[i]} alt="" />{/if}
 						</button>
 					{/each}
@@ -126,12 +167,24 @@
 	{/key}
 
 	{#if viewing !== null}
-		<div class="viewer" role="dialog" aria-modal="true" aria-label="Photo {viewing + 1} of {photoCount}">
+		<!-- Tapping and swiping are extras for touch screens. The buttons and arrow keys do the same. -->
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+		<div
+			class="viewer"
+			class:arrows-hidden={!arrowsShown}
+			role="dialog"
+			tabindex="-1"
+			aria-modal="true"
+			aria-label="Photo {viewing + 1} of {photoCount}"
+			onclick={onViewerClick}
+			{ontouchstart}
+			{ontouchend}
+		>
 			{#if links[viewing]}<img src={links[viewing]} alt="{pin.title}, photo {viewing + 1} of {photoCount}" />{/if}
 			<button type="button" class="viewer-close" aria-label="Close photo" onclick={() => (viewing = null)}>✕</button>
 			{#if photoCount > 1}
-				<button type="button" class="viewer-step previous" aria-label="Previous photo" onclick={() => step(-1)}>‹</button>
-				<button type="button" class="viewer-step next" aria-label="Next photo" onclick={() => step(1)}>›</button>
+				<button type="button" class="viewer-step previous" aria-label="Previous photo" onclick={() => { step(-1); showArrows(); }}>‹</button>
+				<button type="button" class="viewer-step next" aria-label="Next photo" onclick={() => { step(1); showArrows(); }}>›</button>
 				<p class="viewer-count">{viewing + 1} / {photoCount}</p>
 			{/if}
 		</div>
@@ -252,6 +305,23 @@
 		bottom: 14px;
 		margin: 0;
 		color: #fff;
+	}
+
+	/* Phones: smaller, see-through arrows that fade away (see showArrows). Computers keep them as they are. */
+	@media (max-width: 700px) {
+		.viewer .viewer-step {
+			width: 40px;
+			height: 40px;
+			background: rgb(255 250 241 / 55%);
+			font-size: 1.3rem;
+			transition: opacity 0.4s;
+		}
+
+		/* Hidden arrows let taps through to the photo, which brings them back. */
+		.viewer.arrows-hidden .viewer-step:not(:focus-visible) {
+			opacity: 0;
+			pointer-events: none;
+		}
 	}
 
 	.viewer button:focus-visible {
